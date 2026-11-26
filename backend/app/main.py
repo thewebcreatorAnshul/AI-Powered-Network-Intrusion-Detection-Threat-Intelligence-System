@@ -16,8 +16,10 @@ from app.api.auth import router as auth_router
 from app.api.analyses import router as analyses_router
 from app.api.alerts import router as alerts_router
 from app.api.dashboard import router as dashboard_router
+from app.api.detection_rules import router as detection_rules_router
 from app.api.health import router as health_router
 from app.api.users import router as users_router
+from app.audit import ensure_audit_indexes
 from app.config import get_settings
 from app.database import close_client, set_required_indexes_ready
 from app.errors import (
@@ -34,6 +36,11 @@ from app.ingestion.storage import cleanup_stale_uploads
 from app.task_coordinator import AnalysisTaskCoordinator
 from app.analysis_results import ensure_analysis_result_indexes, cleanup_orphaned_analysis_findings
 from app.token_revocation import ensure_token_revocation_indexes, cleanup_expired_token_revocations
+from app.detection.rule_registry import (
+    ensure_detection_rule_indexes,
+    relay_next_pending_rule_audit_intent,
+    seed_builtin_detection_rules,
+)
 
 logger = logging.getLogger(__name__)
 RECOVERY_WORKER_COUNT = 2
@@ -53,6 +60,9 @@ def initialize_database(settings) -> bool:
         ensure_alert_indexes()
         ensure_analysis_result_indexes()
         ensure_token_revocation_indexes()
+        ensure_audit_indexes()
+        ensure_detection_rule_indexes()
+        seed_builtin_detection_rules()
         apply_administrator_startup(
             settings.admin_username,
             settings.admin_password,
@@ -70,6 +80,7 @@ def _run_recovery_worker(stop_event: Event) -> None:
     while not stop_event.is_set():
         try:
             cleanup_expired_token_revocations()
+            relay_next_pending_rule_audit_intent()
             scanned, _deleted, next_cursor = cleanup_orphaned_analysis_findings(after_id=finding_cursor)
             finding_cursor = next_cursor if scanned else None
             if relay_next_pending_alert_intent():
@@ -228,6 +239,7 @@ def create_app() -> FastAPI:
     application.include_router(analyses_router, prefix=settings.api_prefix)
     application.include_router(alerts_router, prefix=settings.api_prefix)
     application.include_router(dashboard_router, prefix=settings.api_prefix)
+    application.include_router(detection_rules_router, prefix=settings.api_prefix)
     return application
 
 
